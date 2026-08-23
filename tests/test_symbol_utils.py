@@ -35,6 +35,15 @@ class TestNormalizeSymbol(unittest.TestCase):
         self.assertEqual(normalize_symbol("NAS100"), "^NDX")
         self.assertEqual(normalize_symbol("US30"), "^DJI")
 
+    def test_index_future_root_aliases(self):
+        # Bare CME ticker roots, distinct from the broker CFD names above
+        # (SPX500/NAS100/US30), resolve to the Yahoo front-month future.
+        self.assertEqual(normalize_symbol("NQ"), "NQ=F")
+        self.assertEqual(normalize_symbol("nq"), "NQ=F")
+        self.assertEqual(normalize_symbol("ES"), "ES=F")
+        self.assertEqual(normalize_symbol("YM"), "YM=F")
+        self.assertEqual(normalize_symbol("RTY"), "RTY=F")
+
     def test_forex_pairs_get_x_suffix(self):
         self.assertEqual(normalize_symbol("EURUSD"), "EURUSD=X")
         self.assertEqual(normalize_symbol("GBPJPY"), "GBPJPY=X")

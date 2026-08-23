@@ -10,6 +10,8 @@ differ from the broker / TradingView / MT5 style symbols users often type:
     EURUSD            EURUSD=X          spot forex pairs take a ``=X`` suffix
     BTCUSD            BTC-USD           crypto pairs use a ``-`` separator
     SPX500, US500     ^GSPC             index CFDs map to Yahoo index symbols
+    NQ, ES, YM, RTY   NQ=F, ES=F, ...   CME index-future ticker roots need
+                                        Yahoo's ``=F`` suffix, same as metals
 
 Passing the raw broker symbol to Yahoo returns an empty result, which the
 agents previously received as free text and could hallucinate a price
@@ -67,6 +69,11 @@ _ALIASES = {
     "GER40": "^GDAXI", "GER30": "^GDAXI", "DE40": "^GDAXI",
     "UK100": "^FTSE", "JP225": "^N225", "JPN225": "^N225",
     "FRA40": "^FCHI", "EU50": "^STOXX50E", "HK50": "^HSI",
+    # Equity-index futures: bare CME ticker roots (as opposed to the broker
+    # CFD names above) resolve to their Yahoo front-month future, the same
+    # way metals/energy do. A user typing "NQ" almost always means the
+    # Nasdaq-100 future, not a literal (nonexistent) Yahoo symbol "NQ".
+    "NQ": "NQ=F", "ES": "ES=F", "YM": "YM=F", "RTY": "RTY=F",
 }
 
 # Yahoo symbols may contain letters, digits, and these structural characters.
