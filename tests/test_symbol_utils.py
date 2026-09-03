@@ -40,9 +40,17 @@ class TestNormalizeSymbol(unittest.TestCase):
         # (SPX500/NAS100/US30), resolve to the Yahoo front-month future.
         self.assertEqual(normalize_symbol("NQ"), "NQ=F")
         self.assertEqual(normalize_symbol("nq"), "NQ=F")
-        self.assertEqual(normalize_symbol("ES"), "ES=F")
         self.assertEqual(normalize_symbol("YM"), "YM=F")
         self.assertEqual(normalize_symbol("RTY"), "RTY=F")
+
+    def test_live_nyse_ticker_is_not_hijacked_by_a_future_alias(self):
+        # ES is Eversource Energy on the NYSE, unlike NQ/YM/RTY which are not
+        # listed symbols. Aliasing it would analyze the S&P 500 future for
+        # someone who asked about a utility.
+        self.assertEqual(normalize_symbol("ES"), "ES")
+        self.assertEqual(normalize_symbol("es"), "ES")
+        # The explicit Yahoo future symbol still works for anyone who wants it.
+        self.assertEqual(normalize_symbol("ES=F"), "ES=F")
 
     def test_forex_pairs_get_x_suffix(self):
         self.assertEqual(normalize_symbol("EURUSD"), "EURUSD=X")
@@ -52,6 +60,15 @@ class TestNormalizeSymbol(unittest.TestCase):
     def test_crypto_pairs_get_dash_usd(self):
         self.assertEqual(normalize_symbol("BTCUSD"), "BTC-USD")
         self.assertEqual(normalize_symbol("ETHUSD"), "ETH-USD")
+
+    def test_unknown_crypto_base_keeps_valid_yahoo_suffix(self):
+        # The common-crypto set is intentionally not an exhaustive coin list;
+        # unknown ``-USD`` pairs must not be mistaken for malformed equities.
+        self.assertEqual(normalize_symbol("SUI-USD"), "SUI-USD")
+        self.assertEqual(normalize_symbol("BNB-USD"), "BNB-USD")
+
+    def test_known_stray_equity_suffix_uses_explicit_alias(self):
+        self.assertEqual(normalize_symbol("DRAM-USD"), "DRAM")
 
     def test_six_letter_non_currency_left_alone(self):
         # GOOGLE-style 6-letter tickers that aren't two currency codes

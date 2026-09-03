@@ -83,6 +83,83 @@ class TestCliSkipsPromptsFromEnv(unittest.TestCase):
 
 
 @pytest.mark.unit
+class TestTickerDrivenMode(unittest.TestCase):
+    def test_ticker_alone_keeps_entire_wizard_non_interactive(self):
+        import cli.main as m
+
+        fake_cfg = dict(m.DEFAULT_CONFIG)
+        fake_cfg.update({
+            "llm_provider": "openai_codex",
+            "backend_url": None,
+            "quick_think_llm": "gpt-quick",
+            "deep_think_llm": "gpt-deep",
+            "output_language": "English",
+            "max_debate_rounds": 2,
+            "max_risk_discuss_rounds": 2,
+            "openai_reasoning_effort": "high",
+        })
+        env = {"TRADINGAGENTS_TICKER": "AAPL"}
+
+        with mock.patch.dict(os.environ, env, clear=True), \
+             mock.patch.object(m, "DEFAULT_CONFIG", fake_cfg), \
+             mock.patch.object(m, "fetch_announcements", return_value=None), \
+             mock.patch.object(m, "display_announcements"), \
+             mock.patch.object(m, "get_ticker") as ticker_prompt, \
+             mock.patch.object(m, "get_analysis_date") as date_prompt, \
+             mock.patch.object(m, "select_analysts") as analysts_prompt, \
+             mock.patch.object(m, "ask_output_language") as language_prompt, \
+             mock.patch.object(m, "select_research_depth") as depth_prompt, \
+             mock.patch.object(m, "select_llm_provider") as provider_prompt, \
+             mock.patch.object(m, "select_shallow_thinking_agent") as quick_prompt, \
+             mock.patch.object(m, "select_deep_thinking_agent") as deep_prompt, \
+             mock.patch.object(m, "ask_openai_reasoning_effort") as effort_prompt:
+            selections = m.get_user_selections()
+
+        for prompt in (
+            ticker_prompt,
+            date_prompt,
+            analysts_prompt,
+            language_prompt,
+            depth_prompt,
+            provider_prompt,
+            quick_prompt,
+            deep_prompt,
+            effort_prompt,
+        ):
+            prompt.assert_not_called()
+        self.assertEqual(selections["ticker"], "AAPL")
+        self.assertEqual(selections["llm_provider"], "openai_codex")
+        self.assertEqual(selections["shallow_thinker"], "gpt-quick")
+        self.assertEqual(selections["deep_thinker"], "gpt-deep")
+        self.assertEqual(selections["openai_reasoning_effort"], "high")
+
+
+@pytest.mark.unit
+class TestBlankTickerEnv(unittest.TestCase):
+    def test_whitespace_only_ticker_is_rejected_instead_of_prompting(self):
+        """An unset shell variable expanding to "" must fail, not fall back.
+
+        The interactive prompt defaults an empty entry to SPY, so silently taking
+        that path would hang (or silently analyze the wrong symbol) for a wrapper
+        that meant to pass a ticker.
+        """
+        import typer
+
+        import cli.main as m
+
+        for value in ("", "   ", "\t\n"):
+            with self.subTest(value=repr(value)):
+                with mock.patch.dict(os.environ, {"TRADINGAGENTS_TICKER": value}, clear=True), \
+                     mock.patch.object(m, "fetch_announcements", return_value=None), \
+                     mock.patch.object(m, "display_announcements"), \
+                     mock.patch.object(m, "get_ticker") as ticker_prompt, \
+                     self.assertRaises(typer.Exit) as ctx:
+                    m.get_user_selections()
+
+                self.assertEqual(ctx.exception.exit_code, 1)
+                ticker_prompt.assert_not_called()
+
+
 class TestResearchDepthSkippedFromEnv(unittest.TestCase):
     def test_both_round_envs_skip_depth_prompt(self):
         import cli.main as m
@@ -116,6 +193,41 @@ class TestResearchDepthSkippedFromEnv(unittest.TestCase):
 
 
 @pytest.mark.unit
+class TestOpenAICodexInteractiveSelection(unittest.TestCase):
+    def test_codex_prompts_for_openai_reasoning_effort(self):
+        import cli.main as m
+
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(m, "fetch_announcements", return_value=None), \
+             mock.patch.object(m, "display_announcements"), \
+             mock.patch.object(m, "get_ticker", return_value="AAPL"), \
+             mock.patch.object(m, "get_analysis_date", return_value="2026-05-29"), \
+             mock.patch.object(m, "select_analysts", return_value=[m.AnalystType.MARKET]), \
+             mock.patch.object(m, "select_research_depth", return_value=1), \
+             mock.patch.object(m, "ensure_api_key"), \
+             mock.patch.object(m, "select_llm_provider", return_value=("openai_codex", None)), \
+             mock.patch.object(m, "ask_output_language", return_value="English"), \
+             mock.patch.object(m, "select_shallow_thinking_agent", return_value="gpt-test"), \
+             mock.patch.object(m, "select_deep_thinking_agent", return_value="gpt-test"), \
+             mock.patch.object(m, "ask_openai_reasoning_effort", return_value="high") as prompt:
+            selections = m.get_user_selections()
+
+        prompt.assert_called_once()
+        self.assertEqual(selections["openai_reasoning_effort"], "high")
+
+
+class TestAnalysisDateValidation(unittest.TestCase):
+    def test_rejects_malformed_and_future_dates(self):
+        import cli.main as m
+
+        with self.assertRaisesRegex(ValueError, "Invalid date format"):
+            m._validate_analysis_date("2026-99-99")
+
+        future = "2999-01-01"
+        with self.assertRaisesRegex(ValueError, "cannot be in the future"):
+            m._validate_analysis_date(future)
+
+
 class TestReasoningEffortSkippedFromEnv(unittest.TestCase):
     def test_effort_env_skips_step8_prompt(self):
         import cli.main as m

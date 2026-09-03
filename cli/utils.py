@@ -31,7 +31,10 @@ def is_valid_ticker_input(value: str) -> bool:
     allowed (it defaults to SPY downstream).
     """
     v = value.strip()
-    return not v or (all(ch.isalnum() or ch in "._-^=" for ch in v) and len(v) <= 32)
+    return not v or (
+        all(ch.isascii() and (ch.isalnum() or ch in "._-^=") for ch in v)
+        and len(v) <= 32
+    )
 
 
 def get_ticker() -> str:
@@ -363,6 +366,7 @@ def _llm_provider_table() -> list[tuple[str, str, str | None]]:
         ("Amazon Bedrock", "bedrock", None),
         ("Ollama", "ollama", ollama_url),
         ("OpenAI-compatible (vLLM, LM Studio, llama.cpp, custom relay)", "openai_compatible", None),
+        ("OpenAI Codex (ChatGPT OAuth, no API key)", "openai_codex", None),
     ]
 
 
@@ -600,13 +604,12 @@ def confirm_ollama_endpoint(url: str) -> None:
         )
 
 
-def ensure_api_key(provider: str) -> str | None:
+def ensure_api_key(provider: str, *, interactive: bool = True) -> str | None:
     """Make sure the API key for `provider` is available in the environment.
 
-    If the env var is already set, returns its value untouched. Otherwise
-    interactively prompts the user, persists the value to the project's
-    .env file via python-dotenv's set_key (creating .env if needed), and
-    exports it into os.environ so the current process picks it up.
+    If the env var is already set, returns its value untouched. Otherwise an
+    interactive call prompts and persists it; a non-interactive call raises a
+    clear ``ValueError`` instead of blocking on a password prompt.
 
     Returns None for providers that do not require a key (e.g. ollama)
     and for providers not found in the canonical mapping.
@@ -625,6 +628,10 @@ def ensure_api_key(provider: str) -> str | None:
     existing = os.environ.get(env_var)
     if existing:
         return existing
+    if not interactive:
+        raise ValueError(
+            f"{env_var} is required for provider '{provider}' in non-interactive mode"
+        )
 
     console.print(
         f"\n[yellow]{env_var} is not set in your environment.[/yellow]"

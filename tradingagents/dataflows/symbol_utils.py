@@ -9,9 +9,12 @@ differ from the broker / TradingView / MT5 style symbols users often type:
                                         it is quoted as a COMEX future
     EURUSD            EURUSD=X          spot forex pairs take a ``=X`` suffix
     BTCUSD            BTC-USD           crypto pairs use a ``-`` separator
+    DRAM-USD          DRAM               known malformed equity symbol
     SPX500, US500     ^GSPC             index CFDs map to Yahoo index symbols
-    NQ, ES, YM, RTY   NQ=F, ES=F, ...   CME index-future ticker roots need
+    NQ, YM, RTY       NQ=F, YM=F, ...   CME index-future ticker roots need
                                         Yahoo's ``=F`` suffix, same as metals
+                                        (``ES`` is excluded: it is Eversource
+                                        Energy on the NYSE)
 
 Passing the raw broker symbol to Yahoo returns an empty result, which the
 agents previously received as free text and could hallucinate a price
@@ -73,7 +76,16 @@ _ALIASES = {
     # CFD names above) resolve to their Yahoo front-month future, the same
     # way metals/energy do. A user typing "NQ" almost always means the
     # Nasdaq-100 future, not a literal (nonexistent) Yahoo symbol "NQ".
-    "NQ": "NQ=F", "ES": "ES=F", "YM": "YM=F", "RTY": "RTY=F",
+    #
+    # ``ES`` is deliberately NOT in this table: unlike NQ/YM/RTY it is a live
+    # NYSE ticker (Eversource Energy), so aliasing it would silently analyze
+    # the S&P 500 future for someone who asked about a utility. Callers who
+    # want the future can type ``ES=F``, which passes through unchanged.
+    "NQ": "NQ=F", "YM": "YM=F", "RTY": "RTY=F",
+    # Known caller-side formatting mistake. Keep this explicit: ``-USD`` is
+    # also valid Yahoo syntax for thousands of cryptocurrencies, most of which
+    # are intentionally not enumerated in the small broker-alias list below.
+    "DRAM-USD": "DRAM",
 }
 
 # Yahoo symbols may contain letters, digits, and these structural characters.
@@ -118,6 +130,11 @@ def normalize_symbol(raw: str) -> str:
       3. Forex rule: six letters that are two ISO currency codes -> ``PAIR=X``.
       4. Otherwise the upper-cased symbol is returned unchanged (plain
          equities, ETFs, Yahoo-native symbols like ``GC=F`` or ``^GSPC``).
+
+    Known one-off caller mistakes such as ``DRAM-USD`` belong in the explicit
+    alias table. A generic unknown-``-USD`` rule would corrupt valid Yahoo
+    cryptocurrency symbols (for example ``SUI-USD``) merely because their base
+    is not in this module's deliberately small common-crypto list.
 
     A trailing ``+`` (broker CFD marker, e.g. ``XAUUSD+``) is stripped before
     matching. The function is purely syntactic — it performs no network

@@ -3,6 +3,12 @@ services:
     build: .
     env_file:
       - .env
+    environment:
+      # Own ChatGPT/Codex OAuth session, independent of any other project.
+      # Persisted in tradingagents_data so it survives container recreation;
+      # log in once with: docker compose run --rm --entrypoint python
+      # tradingagents -m tradingagents.llm_clients.openai_codex_client login
+      - OAUTH_CLI_KIT_TOKEN_PATH=/home/appuser/.tradingagents/oauth/openai-codex-auth.json
     volumes:
       - tradingagents_data:/home/appuser/.tradingagents
     tty: true

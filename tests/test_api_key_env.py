@@ -96,6 +96,23 @@ def test_ensure_api_key_unknown_provider_no_prompt(monkeypatch, cli_utils):
     mock_q.password.assert_not_called()
 
 
+def test_ensure_api_key_codex_oauth_never_prompts(monkeypatch, cli_utils):
+    with patch.object(cli_utils, "questionary") as mock_q:
+        result = cli_utils.ensure_api_key("openai_codex", interactive=False)
+    assert result is None
+    mock_q.password.assert_not_called()
+
+
+def test_ensure_api_key_noninteractive_fails_fast(monkeypatch, cli_utils):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with (
+        patch.object(cli_utils, "questionary") as mock_q,
+        pytest.raises(ValueError, match="OPENAI_API_KEY is required"),
+    ):
+        cli_utils.ensure_api_key("openai", interactive=False)
+    mock_q.password.assert_not_called()
+
+
 def test_ensure_api_key_prompts_and_writes_to_env(monkeypatch, tmp_path, cli_utils):
     """When key is missing, user-pasted value must be written to .env AND os.environ."""
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)

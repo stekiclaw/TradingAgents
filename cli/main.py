@@ -20,6 +20,7 @@ from rich.table import Table
 from rich.text import Text
 
 from cli.announcements import display_announcements, fetch_announcements
+from cli.models import AnalystType
 from cli.stats_handler import StatsCallbackHandler
 from cli.utils import (
     ask_anthropic_effort,
@@ -32,7 +33,10 @@ from cli.utils import (
     confirm_ollama_endpoint,
     detect_asset_type,
     ensure_api_key,
+    filter_analysts_for_asset_type,
     get_ticker,
+    is_valid_ticker_input,
+    normalize_ticker_symbol,
     prompt_openai_compatible_url,
     resolve_backend_url,
     select_analysts,
@@ -545,15 +549,37 @@ def get_user_selections():
         console.print(create_question_box(box_title, box_body))
         return prompt_fn()
 
-    # Step 1: Ticker symbol
-    console.print(
-        create_question_box(
-            "Step 1: Ticker Symbol",
-            "Enter the ticker, with exchange suffix when needed (e.g. SPY, 0700.HK, BTC-USD)",
-            "SPY",
+    # Step 1: Ticker symbol (skipped when set via TRADINGAGENTS_TICKER — the
+    # signal that the whole run is being driven non-interactively, e.g. by a
+    # wrapper script/tool. Date and analysts below key off the same env var
+    # rather than each requiring their own, so a caller need only set ticker
+    # to get sane non-interactive defaults for the rest).
+    # An explicitly set but blank value is a caller bug (an unset shell variable
+    # expanded into the env). Falling back to the interactive prompt would hang a
+    # non-interactive wrapper, so fail loudly instead.
+    raw_ticker_env = os.environ.get("TRADINGAGENTS_TICKER")
+    ticker_from_env = raw_ticker_env is not None
+    if ticker_from_env:
+        raw_ticker = raw_ticker_env.strip()
+        # is_valid_ticker_input allows "" because the interactive prompt defaults
+        # it to SPY; here there is no prompt to fall back to.
+        if not raw_ticker or not is_valid_ticker_input(raw_ticker):
+            console.print(
+                "[red]Invalid TRADINGAGENTS_TICKER. Use a Yahoo-compatible symbol "
+                "such as AAPL, 0700.HK, BTC-USD, GC=F, or ^GSPC.[/red]"
+            )
+            raise typer.Exit(code=1)
+        selected_ticker = normalize_ticker_symbol(raw_ticker)
+        console.print(f"[green]✓ Ticker from environment:[/green] {selected_ticker}")
+    else:
+        console.print(
+            create_question_box(
+                "Step 1: Ticker Symbol",
+                "Enter the ticker, with exchange suffix when needed (e.g. SPY, 0700.HK, BTC-USD)",
+                "SPY",
+            )
         )
-    )
-    selected_ticker = get_ticker()
+        selected_ticker = get_ticker()
     asset_type = detect_asset_type(selected_ticker)
     # Only announce when it's not the default stock path, to avoid printing
     # "stock" on every run.
@@ -562,19 +588,30 @@ def get_user_selections():
             f"[green]Detected asset type:[/green] {asset_type.value}"
         )
 
-    # Step 2: Analysis date
+    # Step 2: Analysis date (skipped alongside ticker; TRADINGAGENTS_ANALYSIS_DATE
+    # is optional even in non-interactive mode and defaults to today).
     default_date = datetime.datetime.now().strftime("%Y-%m-%d")
-    console.print(
-        create_question_box(
-            "Step 2: Analysis Date",
-            "Enter the analysis date (YYYY-MM-DD)",
-            default_date,
+    if ticker_from_env:
+        raw_date = os.environ.get("TRADINGAGENTS_ANALYSIS_DATE", default_date).strip()
+        try:
+            analysis_date = _validate_analysis_date(raw_date)
+        except ValueError as exc:
+            console.print(f"[red]Invalid TRADINGAGENTS_ANALYSIS_DATE: {exc}[/red]")
+            raise typer.Exit(code=1) from exc
+        console.print(f"[green]✓ Analysis date from environment:[/green] {analysis_date}")
+    else:
+        console.print(
+            create_question_box(
+                "Step 2: Analysis Date",
+                "Enter the analysis date (YYYY-MM-DD)",
+                default_date,
+            )
         )
-    )
-    analysis_date = get_analysis_date()
+        analysis_date = get_analysis_date()
 
-    # Step 3: Output language (skipped when set via TRADINGAGENTS_OUTPUT_LANGUAGE)
-    if os.environ.get("TRADINGAGENTS_OUTPUT_LANGUAGE"):
+    # Step 3: Output language. A ticker-driven run must stay fully
+    # non-interactive, so an unset language uses DEFAULT_CONFIG.
+    if ticker_from_env or os.environ.get("TRADINGAGENTS_OUTPUT_LANGUAGE"):
         output_language = DEFAULT_CONFIG["output_language"]
         console.print(
             f"[green]✓ Output language from environment:[/green] {output_language}"
@@ -588,23 +625,49 @@ def get_user_selections():
         )
         output_language = ask_output_language()
 
-    # Step 4: Select analysts
-    console.print(
-        create_question_box(
-            "Step 4: Analysts Team", "Select your LLM analyst agents for the analysis"
+    # Step 4: Select analysts (skipped alongside ticker; TRADINGAGENTS_ANALYSTS
+    # is an optional comma-separated list of analyst values — market, social,
+    # news, fundamentals — and defaults to all analysts valid for the asset
+    # type when unset, matching "press 'a' to select all" in the interactive
+    # checkbox).
+    available_analysts = filter_analysts_for_asset_type(list(AnalystType), asset_type)
+    if ticker_from_env:
+        raw_analysts = os.environ.get("TRADINGAGENTS_ANALYSTS")
+        if raw_analysts:
+            requested = {a.strip().lower() for a in raw_analysts.split(",") if a.strip()}
+            selected_analysts = [a for a in available_analysts if a.value in requested]
+            unknown = requested - {a.value for a in available_analysts}
+            if unknown:
+                console.print(
+                    f"[yellow]Ignoring unknown/unavailable analysts: {', '.join(sorted(unknown))}[/yellow]"
+                )
+            if not selected_analysts:
+                console.print("[red]No valid analysts in TRADINGAGENTS_ANALYSTS. Exiting...[/red]")
+                raise typer.Exit(code=1)
+        else:
+            selected_analysts = available_analysts
+        console.print(
+            f"[green]✓ Analysts from environment:[/green] "
+            f"{', '.join(a.value for a in selected_analysts)}"
         )
-    )
-    selected_analysts = select_analysts(asset_type)
-    console.print(
-        f"[green]Selected analysts:[/green] {', '.join(analyst.value for analyst in selected_analysts)}"
-    )
+    else:
+        console.print(
+            create_question_box(
+                "Step 4: Analysts Team", "Select your LLM analyst agents for the analysis"
+            )
+        )
+        selected_analysts = select_analysts(asset_type)
+        console.print(
+            f"[green]Selected analysts:[/green] {', '.join(analyst.value for analyst in selected_analysts)}"
+        )
 
     # Step 5: Research depth (skipped when both round counts are set via env).
     # Research depth maps to the debate + risk round counts; when both are
     # supplied through TRADINGAGENTS_MAX_DEBATE_ROUNDS / _MAX_RISK_ROUNDS we keep
     # the run non-interactive and honor the env values (#977).
-    depth_from_env = bool(os.environ.get("TRADINGAGENTS_MAX_DEBATE_ROUNDS")) and bool(
-        os.environ.get("TRADINGAGENTS_MAX_RISK_ROUNDS")
+    depth_from_env = ticker_from_env or (
+        bool(os.environ.get("TRADINGAGENTS_MAX_DEBATE_ROUNDS"))
+        and bool(os.environ.get("TRADINGAGENTS_MAX_RISK_ROUNDS"))
     )
     if depth_from_env:
         selected_research_depth = DEFAULT_CONFIG["max_debate_rounds"]
@@ -621,11 +684,12 @@ def get_user_selections():
         )
         selected_research_depth = select_research_depth()
 
-    # Step 6: LLM Provider (skipped when set via TRADINGAGENTS_LLM_PROVIDER).
+    # Step 6: LLM Provider. In ticker-driven mode an unset provider uses the
+    # resolved DEFAULT_CONFIG value rather than reopening an interactive menu.
     # The backend URL comes from TRADINGAGENTS_LLM_BACKEND_URL when set,
     # otherwise the provider's default endpoint — the same value the menu
     # would have picked.
-    provider_from_env = bool(os.environ.get("TRADINGAGENTS_LLM_PROVIDER"))
+    provider_from_env = ticker_from_env or bool(os.environ.get("TRADINGAGENTS_LLM_PROVIDER"))
     if provider_from_env:
         selected_llm_provider = DEFAULT_CONFIG["llm_provider"].lower()
         backend_url = resolve_backend_url(
@@ -633,8 +697,14 @@ def get_user_selections():
         )
         console.print(f"[green]✓ LLM provider from environment:[/green] {selected_llm_provider}")
         console.print(f"[green]✓ Backend URL:[/green] {backend_url}")
-        # Still confirm/persist the API key so the run doesn't fail later.
-        ensure_api_key(selected_llm_provider)
+        # Env-selected interactive runs may offer to persist a missing key.
+        # Ticker-driven automation must fail fast instead of opening a password
+        # prompt that no caller can answer.
+        try:
+            ensure_api_key(selected_llm_provider, interactive=not ticker_from_env)
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=1) from exc
     else:
         console.print(
             create_question_box(
@@ -674,8 +744,13 @@ def get_user_selections():
         # doesn't fail later at the first API call.
         ensure_api_key(selected_llm_provider)
 
-    # Step 7: Thinking agents (skipped when either model is set via environment)
-    if os.environ.get("TRADINGAGENTS_QUICK_THINK_LLM") or os.environ.get("TRADINGAGENTS_DEEP_THINK_LLM"):
+    # Step 7: Thinking agents. Ticker-driven runs use resolved defaults when
+    # explicit model env vars are absent.
+    if (
+        ticker_from_env
+        or os.environ.get("TRADINGAGENTS_QUICK_THINK_LLM")
+        or os.environ.get("TRADINGAGENTS_DEEP_THINK_LLM")
+    ):
         selected_shallow_thinker = DEFAULT_CONFIG["quick_think_llm"]
         selected_deep_thinker = DEFAULT_CONFIG["deep_think_llm"]
         console.print(
@@ -711,7 +786,7 @@ def get_user_selections():
             "Gemini thinking mode", "Step 8: Thinking Mode",
             "Configure Gemini thinking mode", ask_gemini_thinking_config,
         )
-    elif provider_lower == "openai":
+    elif provider_lower in ("openai", "openai_codex"):
         reasoning_effort = thinking_value_or_prompt(
             "TRADINGAGENTS_OPENAI_REASONING_EFFORT", "openai_reasoning_effort",
             "Reasoning effort", "Step 8: Reasoning Effort",
@@ -741,6 +816,17 @@ def get_user_selections():
     }
 
 
+def _validate_analysis_date(date_str: str) -> str:
+    """Return a valid non-future YYYY-MM-DD date or raise ``ValueError``."""
+    try:
+        analysis_date = datetime.datetime.strptime(date_str, "%Y-%m-%d")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid date format. Please use YYYY-MM-DD") from exc
+    if analysis_date.date() > datetime.datetime.now().date():
+        raise ValueError("Analysis date cannot be in the future")
+    return date_str
+
+
 def get_analysis_date():
     """Get the analysis date from user input."""
     while True:
@@ -748,16 +834,9 @@ def get_analysis_date():
             "", default=datetime.datetime.now().strftime("%Y-%m-%d")
         )
         try:
-            # Validate date format and ensure it's not in the future
-            analysis_date = datetime.datetime.strptime(date_str, "%Y-%m-%d")
-            if analysis_date.date() > datetime.datetime.now().date():
-                console.print("[red]Error: Analysis date cannot be in the future[/red]")
-                continue
-            return date_str
-        except ValueError:
-            console.print(
-                "[red]Error: Invalid date format. Please use YYYY-MM-DD[/red]"
-            )
+            return _validate_analysis_date(date_str)
+        except ValueError as exc:
+            console.print(f"[red]Error: {exc}[/red]")
 
 
 def save_report_to_disk(final_state, ticker: str, save_path: Path):
@@ -1257,6 +1336,25 @@ def run_analysis(checkpoint: bool | None = None):
     console.print("\n[bold cyan]Analysis Complete![/bold cyan]\n")
     console.print(f"[dim]{analyst_wall_time_tracker.format_summary()}[/dim]")
 
+    # Non-interactive mode (TRADINGAGENTS_TICKER set, see get_user_selections):
+    # never prompts. Saves only when TRADINGAGENTS_SAVE_REPORT_DIR is given
+    # (the default save path lives outside the persisted volume and would be
+    # lost on container exit); always prints the full report to stdout so a
+    # wrapper script/caller can capture it from there instead.
+    if os.environ.get("TRADINGAGENTS_TICKER") is not None:
+        save_dir = os.environ.get("TRADINGAGENTS_SAVE_REPORT_DIR")
+        if save_dir:
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            save_path = Path(save_dir) / f"{selections['ticker']}_{timestamp}"
+            try:
+                report_file = save_report_to_disk(final_state, selections["ticker"], save_path)
+                console.print(f"\n[green]✓ Report saved to:[/green] {save_path.resolve()}")
+                console.print(f"  [dim]Complete report:[/dim] {report_file.name}")
+            except Exception as e:
+                console.print(f"[red]Error saving report: {e}[/red]")
+        display_complete_report(final_state)
+        return
+
     # Prompt to save report
     save_choice = typer.prompt("Save report?", default="Y").strip().upper()
     if save_choice in ("Y", "YES", ""):
@@ -1280,22 +1378,11 @@ def run_analysis(checkpoint: bool | None = None):
         display_complete_report(final_state)
 
 
-@app.command()
-def analyze(
-    checkpoint: bool | None = typer.Option(
-        None,
-        "--checkpoint/--no-checkpoint",
-        help="Enable/disable checkpoint-resume (save state after each node so a "
-        "crashed run can resume). Omit to honor TRADINGAGENTS_CHECKPOINT_ENABLED.",
-    ),
-    clear_checkpoints: bool = typer.Option(
-        False,
-        "--clear-checkpoints",
-        help="Delete all saved checkpoints before running (force fresh start).",
-    ),
-):
+def _execute_analysis(checkpoint: bool | None, clear_checkpoints: bool) -> None:
+    """Shared implementation for the default action and ``analyze`` command."""
     if clear_checkpoints:
         from tradingagents.graph.checkpointer import clear_all_checkpoints
+
         n = clear_all_checkpoints(DEFAULT_CONFIG["data_cache_dir"])
         console.print(f"[yellow]Cleared {n} checkpoint(s).[/yellow]")
     try:
@@ -1311,6 +1398,64 @@ def analyze(
             err=True,
         )
         raise typer.Exit(code=1) from None
+
+
+@app.callback(invoke_without_command=True)
+def main(
+    ctx: typer.Context,
+    checkpoint: bool | None = typer.Option(
+        None,
+        "--checkpoint/--no-checkpoint",
+        help="Enable/disable checkpoint-resume (save state after each node so a "
+        "crashed run can resume). Omit to honor TRADINGAGENTS_CHECKPOINT_ENABLED.",
+    ),
+    clear_checkpoints: bool = typer.Option(
+        False,
+        "--clear-checkpoints",
+        help="Delete all saved checkpoints before running (force fresh start).",
+    ),
+):
+    """Run an analysis by default, or dispatch an explicit subcommand."""
+    if ctx.invoked_subcommand is None:
+        _execute_analysis(checkpoint, clear_checkpoints)
+
+
+@app.command("analyze")
+def analyze(
+    checkpoint: bool | None = typer.Option(
+        None,
+        "--checkpoint/--no-checkpoint",
+        help="Enable/disable checkpoint-resume (save state after each node so a "
+        "crashed run can resume). Omit to honor TRADINGAGENTS_CHECKPOINT_ENABLED.",
+    ),
+    clear_checkpoints: bool = typer.Option(
+        False,
+        "--clear-checkpoints",
+        help="Delete all saved checkpoints before running (force fresh start).",
+    ),
+):
+    """Run an interactive or environment-driven analysis."""
+    _execute_analysis(checkpoint, clear_checkpoints)
+
+
+@app.command("login")
+def login(
+    provider: str = typer.Argument(
+        "openai-codex",
+        help="OAuth-based LLM provider to log in to. Currently only "
+        "'openai-codex' (ChatGPT/Codex account, no API key) is supported.",
+    ),
+):
+    """Log in to an OAuth-based LLM provider and persist the session."""
+    normalized = provider.lower().replace("-", "_")
+    if normalized != "openai_codex":
+        console.print(f"[red]Unknown OAuth provider '{provider}'. Supported: openai-codex[/red]")
+        raise typer.Exit(code=1)
+
+    from tradingagents.llm_clients.openai_codex_client import login_openai_codex
+
+    token = login_openai_codex(print_fn=console.print, prompt_fn=typer.prompt)
+    console.print(f"[green]Logged in to OpenAI Codex OAuth. account_id={token.account_id}[/green]")
 
 
 if __name__ == "__main__":

@@ -36,6 +36,7 @@ def test_normalize_symbol_crypto_and_passthrough(raw, expected):
     ("^GSPC", True),
     ("", True),                 # empty -> defaults to SPY downstream
     ("bad symbol!", False),     # space + '!' rejected
+    ("腾讯", False),             # Unicode alphanumerics are not Yahoo symbols
     ("A" * 40, False),          # too long
 ])
 def test_ticker_input_validation(value, ok):

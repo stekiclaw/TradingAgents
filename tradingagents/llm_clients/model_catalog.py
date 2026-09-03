@@ -178,6 +178,10 @@ MODEL_OPTIONS: ProviderModeOptions = {
     # Generic OpenAI-compatible endpoint: the model is whatever the user's
     # server serves, so only "Custom model ID" is offered.
     "openai_compatible": _CUSTOM_ONLY,
+    # ChatGPT/Codex exposes models according to the authenticated plan and the
+    # private catalog changes independently of the public OpenAI API catalog.
+    # Prompt for the exact ID rather than keeping a stale hard-coded list.
+    "openai_codex": _CUSTOM_ONLY,
     # Hosted OpenAI-compatible providers that serve many (and frequently
     # changing) models — offer "Custom model ID" rather than a list that goes
     # stale. The endpoint + key are wired by the provider; the user picks the
